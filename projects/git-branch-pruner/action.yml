@@ -1,0 +1,293 @@
+name: "Git Branch Pruner"
+description: "Find and safely delete merged git branches in CI using git-branch-pruner"
+
+inputs:
+  command:
+    description: "Subcommand to run: prune or list"
+    required: false
+    default: "prune"
+  version:
+    description: "Release version to install (e.g. 0.1.1 or latest)"
+    required: false
+    default: "latest"
+  repo:
+    description: "Path to the git repository (default: current directory)"
+    required: false
+    default: ""
+  older-than:
+    description: "Only include branches at least N days old"
+    required: false
+    default: "0"
+  remote:
+    description: "Include remote branches"
+    required: false
+    default: "true"
+  fetch:
+    description: "Run git fetch --prune before analysing branches"
+    required: false
+    default: "true"
+  dry-run:
+    description: "Preview deletions without deleting anything (prune only)"
+    required: false
+    default: "true"
+  protected:
+    description: "Comma-separated branches or globs to never delete (replaces defaults: main,master,develop)"
+    required: false
+    default: ""
+  tiers:
+    description: "Protection hierarchy string separated by <- (e.g. 'main,master <- release/* <- hotfix/*')"
+    required: false
+    default: ""
+  exclude-merged-into:
+    description: "Newline-separated regex patterns of container branches to exclude"
+    required: false
+    default: ""
+  target:
+    description: "Narrow to branches merged into this specific branch only"
+    required: false
+    default: ""
+  sort:
+    description: "Sort order: age or name"
+    required: false
+    default: "age"
+  detect-squash:
+    description: "Also detect squash-merged branches"
+    required: false
+    default: "false"
+  authors:
+    description: "Fetch first-commit author per branch (list only)"
+    required: false
+    default: "false"
+  remote-name:
+    description: "Remote name to use for remote operations"
+    required: false
+    default: "origin"
+  github-token:
+    description: "GitHub token used to query release metadata (avoids API rate limits)"
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  branches-json:
+    description: "JSON payload of matched branches"
+    value: ${{ steps.run.outputs.branches-json }}
+  count:
+    description: "Number of matched branches"
+    value: ${{ steps.run.outputs.count }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install git-branch-pruner
+      id: install
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -euo pipefail
+
+        case "${RUNNER_OS}:${RUNNER_ARCH}" in
+          Linux:X64)
+            TARGET="x86_64-unknown-linux-gnu"
+            EXT="tar.gz"
+            BIN="git-branch-pruner"
+            ;;
+          macOS:ARM64)
+            TARGET="aarch64-apple-darwin"
+            EXT="tar.gz"
+            BIN="git-branch-pruner"
+            ;;
+          macOS:X64)
+            TARGET="x86_64-apple-darwin"
+            EXT="tar.gz"
+            BIN="git-branch-pruner"
+            ;;
+          Windows:X64)
+            TARGET="x86_64-pc-windows-msvc"
+            EXT="zip"
+            BIN="git-branch-pruner.exe"
+            ;;
+          *)
+            echo "::error::Unsupported platform: ${RUNNER_OS}/${RUNNER_ARCH}"
+            exit 1
+            ;;
+        esac
+
+        REPO="arcmantle/git-branch-pruner"
+        if [[ "$INPUT_VERSION" == "latest" ]]; then
+          AUTH_HEADER=()
+          if [[ -n "$GH_TOKEN" ]]; then
+            AUTH_HEADER=(-H "Authorization: Bearer ${GH_TOKEN}")
+          fi
+          TAG=$(curl -fsSL "${AUTH_HEADER[@]}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${REPO}/releases?per_page=20" \
+            | jq -r '[.[] | select(.draft == false and .prerelease == false and (.tag_name | startswith("git-branch-pruner-v")))][0].tag_name // empty')
+          if [[ -z "$TAG" ]]; then
+            echo "::error::Could not find a published git-branch-pruner release"
+            exit 1
+          fi
+        elif [[ "$INPUT_VERSION" == git-branch-pruner-v* ]]; then
+          TAG="$INPUT_VERSION"
+        elif [[ "$INPUT_VERSION" == v* ]]; then
+          TAG="git-branch-pruner-${INPUT_VERSION}"
+        else
+          TAG="git-branch-pruner-v${INPUT_VERSION}"
+        fi
+
+        ARCHIVE="git-branch-pruner_${TARGET}.${EXT}"
+        BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
+        WORK_DIR="${RUNNER_TEMP}/git-branch-pruner-install"
+        BIN_DIR="${RUNNER_TEMP}/git-branch-pruner-bin"
+        mkdir -p "$WORK_DIR" "$BIN_DIR"
+
+        echo "Downloading ${ARCHIVE} (${TAG})..."
+        curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${WORK_DIR}/${ARCHIVE}"
+        curl -fsSL "${BASE_URL}/checksums.txt" -o "${WORK_DIR}/checksums.txt"
+
+        EXPECTED=$(grep "  ${ARCHIVE}\$" "${WORK_DIR}/checksums.txt" | awk '{print $1}')
+        if [[ -z "$EXPECTED" ]]; then
+          echo "::error::Checksum entry not found for ${ARCHIVE}"
+          exit 1
+        fi
+
+        if command -v sha256sum >/dev/null 2>&1; then
+          ACTUAL=$(sha256sum "${WORK_DIR}/${ARCHIVE}" | awk '{print $1}')
+        else
+          ACTUAL=$(shasum -a 256 "${WORK_DIR}/${ARCHIVE}" | awk '{print $1}')
+        fi
+
+        if [[ "$ACTUAL" != "$EXPECTED" ]]; then
+          echo "::error::Checksum mismatch for ${ARCHIVE} (expected ${EXPECTED}, got ${ACTUAL})"
+          exit 1
+        fi
+
+        if [[ "$EXT" == "tar.gz" ]]; then
+          tar -xzf "${WORK_DIR}/${ARCHIVE}" -C "$BIN_DIR"
+        else
+          unzip -oq "${WORK_DIR}/${ARCHIVE}" -d "$BIN_DIR"
+        fi
+
+        chmod +x "${BIN_DIR}/${BIN}"
+        echo "$BIN_DIR" >> "$GITHUB_PATH"
+        echo "bin=${BIN_DIR}/${BIN}" >> "$GITHUB_OUTPUT"
+
+    - name: Run git-branch-pruner
+      id: run
+      shell: bash
+      env:
+        BIN_PATH: ${{ steps.install.outputs.bin }}
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_REPO: ${{ inputs.repo }}
+        INPUT_OLDER_THAN: ${{ inputs.older-than }}
+        INPUT_REMOTE: ${{ inputs.remote }}
+        INPUT_FETCH: ${{ inputs.fetch }}
+        INPUT_DRY_RUN: ${{ inputs.dry-run }}
+        INPUT_PROTECTED: ${{ inputs.protected }}
+        INPUT_TIERS: ${{ inputs.tiers }}
+        INPUT_EXCLUDE_MERGED_INTO: ${{ inputs.exclude-merged-into }}
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_SORT: ${{ inputs.sort }}
+        INPUT_DETECT_SQUASH: ${{ inputs.detect-squash }}
+        INPUT_AUTHORS: ${{ inputs.authors }}
+        INPUT_REMOTE_NAME: ${{ inputs.remote-name }}
+      run: |
+        set -euo pipefail
+
+        if [[ "$INPUT_COMMAND" != "prune" && "$INPUT_COMMAND" != "list" ]]; then
+          echo "::error::Invalid command '${INPUT_COMMAND}': must be 'prune' or 'list'"
+          exit 1
+        fi
+
+        GLOBAL_ARGS=(--no-color)
+        if [[ -n "$INPUT_REPO" ]]; then
+          GLOBAL_ARGS+=(-C "$INPUT_REPO")
+        fi
+        if [[ -n "$INPUT_PROTECTED" ]]; then
+          GLOBAL_ARGS+=(--protected "$INPUT_PROTECTED")
+        fi
+        if [[ -n "$INPUT_TIERS" ]]; then
+          GLOBAL_ARGS+=(--tiers "$INPUT_TIERS")
+        fi
+        if [[ -n "$INPUT_REMOTE_NAME" ]]; then
+          GLOBAL_ARGS+=(--remote-name "$INPUT_REMOTE_NAME")
+        fi
+        if [[ "$INPUT_FETCH" == "true" ]]; then
+          GLOBAL_ARGS+=(--fetch)
+        fi
+        if [[ -n "$INPUT_EXCLUDE_MERGED_INTO" ]]; then
+          while IFS= read -r pattern; do
+            if [[ -n "$pattern" ]]; then
+              GLOBAL_ARGS+=(--exclude-merged-into "$pattern")
+            fi
+          done <<< "$INPUT_EXCLUDE_MERGED_INTO"
+        fi
+
+        COMMON_ARGS=(--sort "$INPUT_SORT")
+        if [[ -n "$INPUT_OLDER_THAN" && "$INPUT_OLDER_THAN" != "0" ]]; then
+          COMMON_ARGS+=(--older-than "$INPUT_OLDER_THAN")
+        fi
+        if [[ "$INPUT_REMOTE" == "true" ]]; then
+          COMMON_ARGS+=(--remote)
+        fi
+        if [[ -n "$INPUT_TARGET" ]]; then
+          COMMON_ARGS+=(--target "$INPUT_TARGET")
+        fi
+        if [[ "$INPUT_DETECT_SQUASH" == "true" ]]; then
+          COMMON_ARGS+=(--detect-squash)
+        fi
+
+        JSON_FILE="${RUNNER_TEMP}/git-branch-pruner-result.json"
+
+        if [[ "$INPUT_COMMAND" == "list" ]]; then
+          LIST_ARGS=("${COMMON_ARGS[@]}" --format json)
+          if [[ "$INPUT_AUTHORS" == "true" ]]; then
+            LIST_ARGS+=(--authors)
+          fi
+          "$BIN_PATH" "${GLOBAL_ARGS[@]}" list "${LIST_ARGS[@]}" > "$JSON_FILE"
+          cat "$JSON_FILE"
+        else
+          # First collect JSON candidates for outputs and summary (without fetching twice)
+          "$BIN_PATH" "${GLOBAL_ARGS[@]}" prune "${COMMON_ARGS[@]}" --json > "$JSON_FILE"
+
+          # Remove --fetch for the actual prune call since we just fetched above
+          PRUNE_GLOBAL=()
+          for arg in "${GLOBAL_ARGS[@]}"; do
+            if [[ "$arg" != "--fetch" ]]; then
+              PRUNE_GLOBAL+=("$arg")
+            fi
+          done
+
+          if [[ "$INPUT_DRY_RUN" == "true" ]]; then
+            "$BIN_PATH" "${PRUNE_GLOBAL[@]}" prune "${COMMON_ARGS[@]}" --dry-run
+          else
+            "$BIN_PATH" "${PRUNE_GLOBAL[@]}" prune "${COMMON_ARGS[@]}" --no-confirm
+          fi
+        fi
+
+        COUNT=$(jq '.branches | length' "$JSON_FILE")
+        echo "count=${COUNT}" >> "$GITHUB_OUTPUT"
+        {
+          echo "branches-json<<EOF_GBP_JSON"
+          cat "$JSON_FILE"
+          echo "EOF_GBP_JSON"
+        } >> "$GITHUB_OUTPUT"
+
+        {
+          if [[ "$INPUT_COMMAND" == "list" ]]; then
+            echo "### git-branch-pruner (list)"
+          elif [[ "$INPUT_DRY_RUN" == "true" ]]; then
+            echo "### git-branch-pruner (prune dry-run)"
+          else
+            echo "### git-branch-pruner (prune)"
+          fi
+          echo ""
+          echo "Matched **${COUNT}** branch(es)."
+          if [[ "$COUNT" -gt 0 ]]; then
+            echo ""
+            echo "| Branch | Type | Merged Into | Age | Last Commit |"
+            echo "|--------|------|-------------|-----|-------------|"
+            jq -r '.branches[] | "| `\(.name)` | \(.type) | `\(.merged_into // "(any)")` | \(.relative_age) | \(.last_commit // "unknown") |"' "$JSON_FILE"
+          fi
+        } >> "$GITHUB_STEP_SUMMARY"

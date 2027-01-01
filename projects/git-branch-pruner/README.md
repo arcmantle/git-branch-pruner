@@ -221,6 +221,86 @@ git-branch-pruner list --format json | jq -r '.branches[].name'
 | `2` | Invalid CLI usage or arguments |
 | `130` | Interrupted (`SIGINT` / `SIGTERM`) |
 
+## GitHub Actions (CI)
+
+Use the composite action in [action.yml](action.yml) to run `git-branch-pruner` on a schedule or manual trigger. It downloads the verified pre-built binary for Linux, macOS, or Windows without installing Rust.
+
+```yaml
+name: Prune Merged Branches
+
+on:
+  schedule:
+    - cron: "0 3 * * 1" # Every Monday at 03:00 UTC
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Preview without deleting"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: arcmantle/git-branch-pruner/projects/git-branch-pruner@main
+        with:
+          older-than: 30
+          remote: true
+          fetch: true
+          detect-squash: true
+          dry-run: ${{ inputs.dry_run != false }}
+```
+
+> **Note:** `fetch-depth: 0` is required so `git` has full commit history to verify merges. `permissions: contents: write` is required when `dry-run: false` so the action can delete remote branches.
+
+### Requiring manual approval before deletion
+
+To pause for human review before deleting branches, create a GitHub Environment (for example `branch-pruning`) under **Settings → Environments** with **Required reviewers**, then split the workflow into `preview` and `prune` jobs:
+
+```yaml
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    outputs:
+      count: ${{ steps.check.outputs.count }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: check
+        uses: arcmantle/git-branch-pruner/projects/git-branch-pruner@main
+        with:
+          older-than: 30
+          detect-squash: true
+          dry-run: true
+
+  prune:
+    needs: preview
+    if: needs.preview.outputs.count != '0'
+    runs-on: ubuntu-latest
+    environment: branch-pruning
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: arcmantle/git-branch-pruner/projects/git-branch-pruner@main
+        with:
+          older-than: 30
+          detect-squash: true
+          dry-run: false
+```
+
+When zero branches match, the `prune` job is skipped so reviewers are not notified unnecessarily.
+
 ## Agent Usage
 
 For AI agents and automation workflows, see [SKILL.md](SKILL.md).
