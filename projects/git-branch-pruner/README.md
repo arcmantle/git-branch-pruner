@@ -11,6 +11,12 @@ By default, `git-branch-pruner` finds branches merged into **any** other existin
 
 ## Installation
 
+### From crates.io (recommended)
+
+```bash
+cargo install git-branch-pruner
+```
+
 ### Pre-built binaries
 
 Download the latest archive for Linux, macOS, or Windows from [GitHub Releases](https://github.com/arcmantle/git-branch-pruner/releases) and place `git-branch-pruner` in your `PATH`.

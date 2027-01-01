@@ -14,20 +14,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+          - name: linux
+            os: ubuntu-latest
+            targets: x86_64-unknown-linux-gnu
             archive: tar.gz
             bin: git-branch-pruner
-          - os: macos-latest
-            target: aarch64-apple-darwin
+          - name: macos
+            os: macos-latest
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
             archive: tar.gz
             bin: git-branch-pruner
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            archive: tar.gz
-            bin: git-branch-pruner
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
+          - name: windows
+            os: windows-latest
+            targets: x86_64-pc-windows-msvc
             archive: zip
             bin: git-branch-pruner.exe
     runs-on: ${{ matrix.os }}
@@ -39,33 +38,41 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
 
-      - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }}
-
-      - name: Package archive (Unix)
+      - name: Build and package (Unix)
         if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
-          mkdir -p dist stage
-          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" stage/
-          cp README.md ../../LICENSE stage/
-          tar -czf "dist/git-branch-pruner_${{ matrix.target }}.tar.gz" -C stage .
+          mkdir -p dist
+          IFS=',' read -ra TARGET_LIST <<< "${{ matrix.targets }}"
+          for target in "${TARGET_LIST[@]}"; do
+            cargo build --release --locked --target "$target"
+            rm -rf stage
+            mkdir -p stage
+            cp "target/$target/release/${{ matrix.bin }}" stage/
+            cp README.md ../../LICENSE stage/
+            tar -czf "dist/git-branch-pruner_${target}.tar.gz" -C stage .
+          done
 
-      - name: Package archive (Windows)
+      - name: Build and package (Windows)
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist, stage | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin }}" stage/
-          Copy-Item README.md, ../../LICENSE stage/
-          Compress-Archive -Path stage/* `
-            -DestinationPath "dist/git-branch-pruner_${{ matrix.target }}.zip"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          foreach ($target in "${{ matrix.targets }}".Split(",")) {
+            cargo build --release --locked --target $target
+            if (Test-Path stage) { Remove-Item -Recurse -Force stage }
+            New-Item -ItemType Directory -Force -Path stage | Out-Null
+            Copy-Item "target/$target/release/${{ matrix.bin }}" stage/
+            Copy-Item README.md, ../../LICENSE stage/
+            Compress-Archive -Path stage/* `
+              -DestinationPath "dist/git-branch-pruner_${target}.zip"
+          }
 
       - uses: actions/upload-artifact@v4
         with:
-          name: dist-${{ matrix.target }}
+          name: dist-${{ matrix.name }}
           path: projects/git-branch-pruner/dist/*
 
   release:
