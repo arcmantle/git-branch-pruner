@@ -1,0 +1,31 @@
+[package]
+name = "git-branch-pruner"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "A CLI tool to find and delete merged git branches"
+license = "MIT"
+repository = "https://github.com/arcmantle/git-branch-pruner"
+readme = "README.md"
+keywords = ["git", "branch", "cleanup", "prune", "cli"]
+categories = ["command-line-utilities", "development-tools"]
+
+[dependencies]
+anstream = "1"
+anstyle = "1"
+chrono = "0.4"
+clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
+csv = "1"
+ctrlc = "3"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+terminal_size = "0.4"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

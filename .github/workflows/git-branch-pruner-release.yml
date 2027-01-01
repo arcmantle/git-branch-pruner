@@ -1,0 +1,87 @@
+name: Release (git-branch-pruner)
+
+on:
+  push:
+    tags:
+      - "git-branch-pruner-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+            bin: git-branch-pruner
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+            bin: git-branch-pruner
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            archive: tar.gz
+            bin: git-branch-pruner
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+            bin: git-branch-pruner.exe
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: projects/git-branch-pruner
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package archive (Unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          mkdir -p dist stage
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" stage/
+          cp README.md ../../LICENSE stage/
+          tar -czf "dist/git-branch-pruner_${{ matrix.target }}.tar.gz" -C stage .
+
+      - name: Package archive (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist, stage | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin }}" stage/
+          Copy-Item README.md, ../../LICENSE stage/
+          Compress-Archive -Path stage/* `
+            -DestinationPath "dist/git-branch-pruner_${{ matrix.target }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: projects/git-branch-pruner/dist/*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate checksums
+        working-directory: artifacts
+        run: sha256sum * > checksums.txt
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true

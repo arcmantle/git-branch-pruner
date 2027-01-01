@@ -1,0 +1,39 @@
+name: CI (git-branch-pruner)
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "projects/git-branch-pruner/**"
+      - ".github/workflows/git-branch-pruner-ci.yml"
+  pull_request:
+    branches: ["main"]
+    paths:
+      - "projects/git-branch-pruner/**"
+      - ".github/workflows/git-branch-pruner-ci.yml"
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: projects/git-branch-pruner
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
