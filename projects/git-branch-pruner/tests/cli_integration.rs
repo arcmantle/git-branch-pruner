@@ -9,9 +9,18 @@ fn bin() -> Command {
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let mut cmd = Command::new("git");
+    let is_bare = !dir.join(".git").exists()
+        && dir.join("HEAD").is_file()
+        && dir.join("objects").is_dir()
+        && dir.join("config").is_file();
+    if is_bare {
+        cmd.arg("--git-dir").arg(dir);
+    } else {
+        cmd.current_dir(dir);
+    }
+    let output = cmd
         .args(args)
-        .current_dir(dir)
         .env("GIT_AUTHOR_NAME", "Test User")
         .env("GIT_AUTHOR_EMAIL", "test@example.com")
         .env("GIT_COMMITTER_NAME", "Test User")
@@ -656,4 +665,73 @@ fn test_empty_results_emit_valid_json_and_csv() {
     assert!(prune_json.status.success());
     let parsed_prune: serde_json::Value = serde_json::from_slice(&prune_json.stdout).unwrap();
     assert_eq!(parsed_prune["branches"].as_array().unwrap().len(), 0);
+}
+
+#[test]
+fn test_bare_repo_works_with_safe_bare_repository_explicit() {
+    let bare_tmp = TempDir::new().unwrap();
+    let bare_dir = bare_tmp.path();
+    git(bare_dir, &["init", "--bare", "-b", "main"]);
+
+    let work_tmp = setup_repo();
+    let work_dir = work_tmp.path();
+    git(
+        work_dir,
+        &["remote", "add", "origin", bare_dir.to_str().unwrap()],
+    );
+    git(
+        work_dir,
+        &[
+            "push",
+            "origin",
+            "main",
+            "feature/merged",
+            "feature/unmerged",
+        ],
+    );
+
+    // URL bare-clone mode with safe.bareRepository=explicit
+    let file_url = to_file_url(bare_dir);
+    let url_list = bin()
+        .args(["list", &file_url, "--format", "json"])
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "safe.bareRepository")
+        .env("GIT_CONFIG_VALUE_0", "explicit")
+        .output()
+        .unwrap();
+    assert!(
+        url_list.status.success(),
+        "URL mode failed under safe.bareRepository=explicit:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&url_list.stdout),
+        String::from_utf8_lossy(&url_list.stderr)
+    );
+    let parsed_url: serde_json::Value = serde_json::from_slice(&url_list.stdout).unwrap();
+    let url_branches = parsed_url["branches"].as_array().unwrap();
+    assert!(
+        url_branches.iter().any(|b| b["name"] == "feature/merged"),
+        "expected feature/merged in {parsed_url}"
+    );
+
+    // Explicit -C <bare_dir> mode with safe.bareRepository=explicit
+    let direct_list = bin()
+        .args(["-C", bare_dir.to_str().unwrap(), "list", "--format", "json"])
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "safe.bareRepository")
+        .env("GIT_CONFIG_VALUE_0", "explicit")
+        .output()
+        .unwrap();
+    assert!(
+        direct_list.status.success(),
+        "-C bare repo failed under safe.bareRepository=explicit:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&direct_list.stdout),
+        String::from_utf8_lossy(&direct_list.stderr)
+    );
+    let parsed_direct: serde_json::Value = serde_json::from_slice(&direct_list.stdout).unwrap();
+    let direct_branches = parsed_direct["branches"].as_array().unwrap();
+    assert!(
+        direct_branches
+            .iter()
+            .any(|b| b["name"] == "feature/merged"),
+        "expected feature/merged in {parsed_direct}"
+    );
 }

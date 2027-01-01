@@ -87,6 +87,26 @@ pub enum SortField {
     Name,
 }
 
+fn is_bare_repo_dir(dir: &Path) -> bool {
+    !dir.join(".git").exists()
+        && dir.join("HEAD").is_file()
+        && dir.join("objects").is_dir()
+        && dir.join("config").is_file()
+}
+
+fn configure_git_dir(cmd: &mut Command, repo_path: Option<&Path>) {
+    if let Some(dir) = repo_path
+        && !dir.as_os_str().is_empty()
+    {
+        if is_bare_repo_dir(dir) {
+            // Pass --git-dir explicitly so Git accepts bare repos when safe.bareRepository=explicit.
+            cmd.arg("--git-dir").arg(dir);
+        } else {
+            cmd.current_dir(dir);
+        }
+    }
+}
+
 /// Executes a git command in the given directory and returns trimmed stdout.
 /// Tracks the child PID so Ctrl+C can terminate it cleanly.
 fn run_git(repo_path: Option<&Path>, args: &[&str]) -> Result<String> {
@@ -95,12 +115,8 @@ fn run_git(repo_path: Option<&Path>, args: &[&str]) -> Result<String> {
     }
 
     let mut cmd = Command::new("git");
+    configure_git_dir(&mut cmd, repo_path);
     cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
-    if let Some(dir) = repo_path
-        && !dir.as_os_str().is_empty()
-    {
-        cmd.current_dir(dir);
-    }
 
     let child = cmd.spawn().map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
@@ -232,13 +248,9 @@ pub fn fetch_prune(repo_path: Option<&Path>, remote_name: &str) -> Result<()> {
     }
 
     let mut cmd = Command::new("git");
+    configure_git_dir(&mut cmd, repo_path);
     cmd.args(["fetch", "--prune", "--", remote_name])
         .stderr(Stdio::inherit());
-    if let Some(dir) = repo_path
-        && !dir.as_os_str().is_empty()
-    {
-        cmd.current_dir(dir);
-    }
 
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
