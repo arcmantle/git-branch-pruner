@@ -708,7 +708,18 @@ pub fn is_squash_merged_into(repo_path: Option<&Path>, branch_tip: &str, target_
 
     let Ok(dangling) = run_git(
         repo_path,
-        &["commit-tree", &tree, "-p", &merge_base, "-m", "_"],
+        &[
+            "-c",
+            "user.name=_",
+            "-c",
+            "user.email=_@_",
+            "commit-tree",
+            &tree,
+            "-p",
+            &merge_base,
+            "-m",
+            "_",
+        ],
     ) else {
         return false;
     };
